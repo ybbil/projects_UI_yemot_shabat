@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'">
+  <title>כבוד שבת | אישורי דיווח</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="shell brand">
+      <span class="brand-mark" aria-hidden="true">ש</span>
+      <span>כבוד שבת</span>
+      <a class="site-link" href="https://www.yeshivatrabenu.org/shabat">ממשק <bdi>VHSOT</bdi></a>
+    </div>
+  </header>
+  <main class="shell">
+    <h1>אישורי דיווח</h1>
+    <div class="tab-list" id="tabs" role="tablist" aria-label="שלוחות דיווח והקלטה"></div>
+    <div id="panels"></div>
+    <audio id="player" preload="none" hidden></audio>
+    <noscript>כדי להציג אישורי דיווח ולהשמיע הקלטות, יש להפעיל JavaScript.</noscript>
+  </main>
+  <template id="panel-template">
+    <section class="panel" role="tabpanel" tabindex="0" hidden>
+      <header class="panel-heading"><h2></h2></header>
+      <p class="status" role="status" aria-live="polite" hidden></p>
+      <div class="table-wrap" hidden>
+        <table>
+          <thead><tr><th scope="col" class="row-number">מס׳</th><th scope="col">מספר טלפון</th><th scope="col">מספר זהות</th><th scope="col">תאריך</th><th scope="col">שעה</th><th scope="col">הקלטה</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="panel-actions" hidden><button class="more" type="button"></button></div>
+    </section>
+  </template>
+</body>
+</html>
