@@ -29,17 +29,28 @@ function fixtureFiles(array $names): callable
     };
 }
 
-$report = 'Status#OK%Folder#3/1/2%Phone#0500000000%IdType#teudat_zehut%EnterId#012345678%Date#04/12/2026%Time#13:00:05';
-$details = ['phone' => '0500000000', 'identity' => '012345678', 'date' => '04/12/2026', 'time' => '13:00:05'];
-expectSame($details, parseApproval($report, 2));
-expectSame($details, parseApproval(str_replace('3/1/2', '1/1/2', $report), 2));
-expectSame(null, parseApproval($report, 5));
-expectSame(null, parseApproval(str_replace('Status#OK', 'Status#ERROR', $report), 2));
-expectSame(null, parseApproval(str_replace('teudat_zehut', 'phone', $report), 2)['identity']);
+$report = 'Folder#3/1/2%Phone#0500000000%IdType#teudat_zehut%EnterId#012345678%Date#05/12/2026%Time#13:00:05'
+    . '%EnteringData#P050%Log#Approval%ApprovalNo#1234';
+$details = ['phone' => '0500000000', 'identity' => '012345678', 'date' => '05/12/2026', 'time' => '13:00:05'];
+$attempt = str_replace('Log#Approval%ApprovalNo#1234', 'Log#1', $report);
+$older = str_replace('05/12/2026', '04/12/2026', $report);
+$later = str_replace(['3/1/2', '05/12/2026'], ['1/1/2', '01/01/2027'], $report);
+$log = approvalLog("\xEF\xBB\xBF$report\r\n$older\r\n$attempt\r\n$later\n", 2);
+expectSame([
+    $details + ['reference' => 'log-' . hash('sha256', $report)],
+    array_replace($details, ['date' => '01/01/2027', 'reference' => 'log-' . hash('sha256', $later)]),
+], $log);
+expectSame([], approvalLog(str_replace('05/12/2026', '31/12/2025', $report), 2));
+expectSame([], approvalLog(str_replace('05/12/2026', '32/12/2026', $report), 2));
+expectSame([], approvalLog(str_replace('05/12/2026', '', $report), 2));
+expectSame([], approvalLog($report, 5));
+expectSame([], approvalLog(str_replace('ApprovalNo#1234', 'ApprovalNo#', $report), 2));
+expectSame(null, approvalLog(str_replace('teudat_zehut', 'phone', $report), 2)[0]['identity']);
 
-$logs = answerLog("\xEF\xBB\xBFFolder#5%FolderMove#5%FileNumber#007%" . substr($report, strpos($report, 'Phone#'))
+$logs = answerLog("\xEF\xBB\xBFFolder#5%FolderMove#5%FileNumber#007%" . substr($older, strpos($older, 'Phone#'))
     . "\r\nFolder#8/3%FolderMove#5%FileNumber#007%Phone#0501111111");
-expectSame($details, answerDetails(['name' => '007.wav', 'mtime' => '04/12/2026 13:01'], $logs));
+expectSame(array_replace($details, ['date' => '04/12/2026']),
+    answerDetails(['name' => '007.wav', 'mtime' => '04/12/2026 13:01'], $logs));
 expectSame(['phone' => '0500000001', 'identity' => null, 'date' => '05/12/2026', 'time' => '10:00'],
     answerDetails(['name' => '008.wav', 'phone' => '0500000001', 'mtime' => '05/12/2026 10:00'], $logs));
 
@@ -54,8 +65,9 @@ $client = new Yemot('synthetic-test-value');
 $answer = $client->rowReference('007.wav', ANSWERS_TAB);
 expectSame('007.wav', $client->rowName($answer, ANSWERS_TAB));
 expectStatus(400, static fn () => $client->rowName($answer, 2));
-$approval = $client->rowReference('ApprovalOk.A-1-0500000000.ymgr', 2);
-expectSame('ApprovalOk.A-1-0500000000.ymgr', $client->rowName($approval, 2));
+$approval = $client->rowReference($log[1]['reference'], 2);
+expectSame($log[1]['reference'], $client->rowName($approval, 2));
+expectStatus(400, static fn () => $client->rowName($approval, 1));
 expectStatus(400, static fn () => $client->rowName($approval, ANSWERS_TAB));
 
 $phoneOnly = 'OK-Phone-0500000000-Date-2026-12-04.wav';

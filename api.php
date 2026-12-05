@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 const LINE = '0772660208';
 const APPROVAL_PAGE_SIZE = 15;
+const APPROVAL_LOG = 'LogRecordingAndEnteringData.ymgr';
+const APPROVAL_START_DATE = '2026-12-05';
 const RECORD_PAGE_SIZE = 1000;
 const RECORD_DIR = 'ivr2:/1/Record';
 const ANSWERS_TAB = 7;
@@ -102,49 +104,10 @@ final class Yemot
         return $result['files'] ?? [];
     }
 
-    public function fileCount(string $path): int
+    public function textFile(string $directory, string $name): string
     {
-        $handle = $this->request('GetIVR2DirStats', ['path' => $path]);
-        $result = $this->result($this->response($handle, curl_exec($handle)));
-        if (!is_int($result['filesCount'] ?? null)) {
-            throw new ApiError('ספירת האישורים נכשלה.', 502);
-        }
-        return $result['filesCount'];
-    }
-
-    public function reports(string $directory, array $names): array
-    {
-        $batch = curl_multi_init();
-        curl_multi_setopt($batch, CURLMOPT_MAX_HOST_CONNECTIONS, 5);
-        $handles = [];
-        try {
-            foreach ($names as $name) {
-                $handle = $this->request('GetTextFile', ['path' => $directory . '/' . $name]);
-                curl_multi_add_handle($batch, $handle);
-                $handles[$name] = $handle;
-            }
-            do {
-                $status = curl_multi_exec($batch, $running);
-                if ($status !== CURLM_OK) {
-                    throw new ApiError('טעינת קובצי האישורים נכשלה.', 502);
-                }
-                if ($running) {
-                    curl_multi_select($batch, 1.0);
-                }
-            } while ($running);
-
-            $reports = [];
-            foreach ($handles as $name => $handle) {
-                $response = $this->response($handle, curl_multi_getcontent($handle) ?? false);
-                $reports[$name] = $this->result($response)['contents'] ?? '';
-            }
-            return $reports;
-        } finally {
-            foreach ($handles as $handle) {
-                curl_multi_remove_handle($batch, $handle);
-            }
-            curl_multi_close($batch);
-        }
+        $handle = $this->request('GetTextFile', ['path' => $directory . '/' . $name]);
+        return $this->result($this->response($handle, curl_exec($handle)))['contents'] ?? '';
     }
 
     public function audio(string $directory, string $name): string
@@ -181,16 +144,11 @@ final class Yemot
             throw new ApiError('האישור שנבחר אינו תקין.', 400);
         }
         $name = substr($opened, strlen("$tab/"));
-        if (!($tab === ANSWERS_TAB ? isAnswerName($name) : isApprovalName($name))) {
+        if (!($tab === ANSWERS_TAB ? isAnswerName($name) : preg_match('/\Alog-[0-9a-f]{64}\z/', $name))) {
             throw new ApiError('האישור שנבחר אינו תקין.', 400);
         }
         return $name;
     }
-}
-
-function isApprovalName(string $name): bool
-{
-    return (bool) preg_match('/\AApprovalOk\.A-\d+-\d+\.ymgr\z/i', $name);
 }
 
 function isAnswerName(string $name): bool
@@ -220,14 +178,29 @@ function reportDetails(array $fields): array
     ];
 }
 
-function parseApproval(string $text, int $tab): ?array
+function approvalLog(string $text, int $tab): array
 {
-    $fields = reportFields($text);
-    $recordedFolder = trim($fields['Folder'] ?? '', '/');
-    if (($fields['Status'] ?? '') !== 'OK' || !in_array($recordedFolder, ["3/1/$tab", "1/1/$tab"], true)) {
-        return null;
+    $rows = [];
+    $text = preg_replace('/\A\xEF\xBB\xBF/', '', $text);
+    foreach (preg_split('/\R/', $text) as $line) {
+        $fields = reportFields($line);
+        $folder = trim($fields['Folder'] ?? '', '/');
+        if (!in_array($folder, ["3/1/$tab", "1/1/$tab"], true)
+            || ($fields['Log'] ?? '') !== 'Approval' || !ctype_digit($fields['ApprovalNo'] ?? '')) {
+            continue;
+        }
+        $item = reportDetails($fields);
+        if ($item['date'] === null) {
+            continue;
+        }
+        [$day, $month, $year] = explode('/', $item['date']);
+        if ("$year-$month-$day" < APPROVAL_START_DATE || !checkdate((int) $month, (int) $day, (int) $year)) {
+            continue;
+        }
+        // Approval numbers can recur, so bind playback to the full log entry.
+        $rows[] = $item + ['reference' => 'log-' . hash('sha256', trim($line))];
     }
-    return reportDetails($fields);
+    return $rows;
 }
 
 function pagePosition(int $count): int
@@ -249,21 +222,15 @@ function pagedRows(array $items, int $total, int $offset, int $pageCount): array
 
 function approvalRows(Yemot $client, string $directory, int $tab): array
 {
-    $total = $client->fileCount($directory);
+    $rows = array_reverse(approvalLog($client->textFile($directory, APPROVAL_LOG), $tab));
+    $total = count($rows);
     $offset = pagePosition($total);
-    $page = $offset < $total ? $client->files($directory, $offset, min(APPROVAL_PAGE_SIZE, $total - $offset)) : [];
-    $numbers = [];
-    foreach ($page as $index => $file) {
-        if (isApprovalName($file['name'])) {
-            $numbers[$file['name']] = $total - $offset - $index;
-        }
-    }
+    $page = array_slice($rows, $offset, APPROVAL_PAGE_SIZE);
     $items = [];
-    foreach ($client->reports($directory, array_keys($numbers)) as $name => $raw) {
-        $item = parseApproval($raw, $tab);
-        if ($item !== null) {
-            $items[] = $item + ['number' => $numbers[$name], 'id' => $client->rowReference($name, $tab)];
-        }
+    foreach ($page as $index => $item) {
+        $id = $client->rowReference($item['reference'], $tab);
+        unset($item['reference']);
+        $items[] = $item + ['number' => $total - $offset - $index, 'id' => $id];
     }
     return pagedRows($items, $total, $offset, count($page));
 }
@@ -317,7 +284,7 @@ function answerRows(Yemot $client): array
     $total = count($recordings);
     $offset = pagePosition($total);
     $page = array_slice(array_values($recordings), $offset, APPROVAL_PAGE_SIZE);
-    $identities = $page && $logName !== null ? answerLog($client->reports(ANSWERS_DIR, [$logName])[$logName]) : [];
+    $identities = $page && $logName !== null ? answerLog($client->textFile(ANSWERS_DIR, $logName)) : [];
     $items = [];
     foreach ($page as $index => $file) {
         $items[] = answerDetails($file, $identities) + [
@@ -406,7 +373,7 @@ try {
         exit;
     }
 
-    $directory = "ivr2:/3/1/$tab/ApprovalOk";
+    $directory = "ivr2:/3/1/$tab";
     if ($action === 'approvals') {
         jsonResponse(approvalRows($client, $directory, $tab));
         exit;
@@ -426,15 +393,17 @@ try {
             if (!isset($recordings[$name])) {
                 throw new ApiError('הקלטת התשובה אינה זמינה.', 404);
             }
-            $identities = $logName !== null ? answerLog($client->reports(ANSWERS_DIR, [$logName])[$logName]) : [];
+            $identities = $logName !== null ? answerLog($client->textFile(ANSWERS_DIR, $logName)) : [];
             $item = answerDetails($recordings[$name], $identities);
             $audio = $client->audio(RECORD_DIR, findRecording($client->files(...), $item['identity'], $item['phone']));
         }
     } else {
-        $item = parseApproval($client->reports($directory, [$name])[$name], $tab);
-        if ($item === null) {
+        $rows = approvalLog($client->textFile($directory, APPROVAL_LOG), $tab);
+        $index = array_search($name, array_column($rows, 'reference'), true);
+        if ($index === false) {
             throw new ApiError('האישור המבוקש אינו זמין.', 404);
         }
+        $item = $rows[$index];
         $audio = $client->audio(RECORD_DIR, findRecording($client->files(...), $item['identity'], $item['phone']));
     }
     header('Content-Type: audio/wav');
